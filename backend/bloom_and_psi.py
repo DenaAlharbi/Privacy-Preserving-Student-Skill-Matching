@@ -50,6 +50,8 @@ def get_skill_indices(skill: str, size: int = 128, num_hashes: int = 5) -> List[
     Used both when building Student A's Bloom filter and by Student B (Server)
     inside ePSI-CA (Algorithm 5, Line 3) to look up encrypted bit positions.
     """
+    if num_hashes > size:
+        raise ValueError("num_hashes cannot exceed the Bloom filter size")
     if num_hashes > len(DEFAULT_HASH_SEEDS):
         raise ValueError(f"num_hashes cannot exceed {len(DEFAULT_HASH_SEEDS)}")
 
@@ -58,8 +60,19 @@ def get_skill_indices(skill: str, size: int = 128, num_hashes: int = 5) -> List[
 
     for i in range(num_hashes):
         seed = DEFAULT_HASH_SEEDS[i]
-        digest = hashlib.md5(f"{seed}:{normalized}".encode("utf-8")).hexdigest()
-        bit_pos = int(digest, 16) % size
+        # Positions must be distinct. The FHE membership check counts a skill
+        # as present only when all `num_hashes` mask bits are set, so a repeated
+        # position (e.g. "java", "ui/ux design") made that skill unmatchable.
+        # On a collision, re-hash with a retry counter until the position is new.
+        # Skills without a collision keep exactly the same positions as before.
+        attempt = 0
+        while True:
+            key = f"{seed}:{normalized}" if attempt == 0 else f"{seed}:{attempt}:{normalized}"
+            digest = hashlib.md5(key.encode("utf-8")).hexdigest()
+            bit_pos = int(digest, 16) % size
+            if bit_pos not in indices:
+                break
+            attempt += 1
         indices.append(bit_pos)
 
     return indices

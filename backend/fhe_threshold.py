@@ -155,6 +155,13 @@ def build_membership_masks(
             num_hashes=NUM_HASHES,
         )
 
+        # The circuit requires all NUM_HASHES mask bits of a skill to be set,
+        # so every skill must map to NUM_HASHES distinct positions.
+        if len(set(indices)) != NUM_HASHES:
+            raise ValueError(
+                f"Skill {skill!r} maps to repeated Bloom Filter positions."
+            )
+
         # Set the corresponding Bloom Filter positions to 1
         for index in indices:
             masks[skill_number, index] = 1
@@ -369,6 +376,24 @@ def create_inputset():
         )
     )
 
+    # Calibration samples covering every possible match count.
+    # Concrete sizes each intermediate value from the inputset. Random Bloom
+    # Filters almost never produce 2+ matches, so without these samples
+    # match_count could be bounded to [0, 1] and the ">= THRESHOLD" check
+    # compiled to a constant 0 (every result "not satisfied").
+    for forced_matches in range(MAX_SERVER_SKILLS + 1):
+        bloom = np.zeros(BLOOM_SIZE, dtype=np.int64)
+        masks = np.zeros((MAX_SERVER_SKILLS, BLOOM_SIZE), dtype=np.int64)
+        for skill_number in range(MAX_SERVER_SKILLS):
+            indices = np.arange(
+                skill_number * NUM_HASHES,
+                (skill_number + 1) * NUM_HASHES,
+            ) % BLOOM_SIZE
+            masks[skill_number, indices] = 1
+            if skill_number < forced_matches:
+                bloom[indices] = 1
+        inputset.append((bloom, masks, 1, MAX_TOKEN))
+
     return inputset
 
 
@@ -530,11 +555,19 @@ def evaluate_threshold(
     # Clean Student B skills
     # -----------------------------------------------------
 
-    cleaned_server_skills = [
-        skill
-        for skill in server_skills
-        if skill and skill.strip()
-    ]
+    # Drop empty entries and duplicates (after the same strip().lower()
+    # normalization the Bloom Filter and PSI use), so a skill listed twice,
+    # e.g. "Python" and "python", cannot be counted as two matches.
+    cleaned_server_skills = []
+    seen_skills = set()
+    for skill in server_skills:
+        if not skill or not skill.strip():
+            continue
+        normalized = skill.strip().lower()
+        if normalized in seen_skills:
+            continue
+        seen_skills.add(normalized)
+        cleaned_server_skills.append(skill)
 
     if not cleaned_server_skills:
         raise ValueError(
